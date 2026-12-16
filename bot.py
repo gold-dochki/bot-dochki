@@ -8,7 +8,7 @@ from flask import Flask
 import threading
 import asyncio
 
-TOKEN = os.getenv("BOT_TOKEN", "8414104227:AAF2mY5eM4K1e4P8o0dG1K4gB6lDkLrR_2c")
+TOKEN = os.getenv("9175825828:AAHASnpmAnEXuuVR-1i30FiivE8jfGE3Z5A")
 app_flask = Flask(__name__)
 
 @app_flask.route('/')
