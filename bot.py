@@ -3,6 +3,20 @@ import yfinance as yf
 import pandas as pd
 from telegram import Update, ReplyKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+from flask import Flask
+from threading import Thread
+
+app = Flask(__name__)
+
+@app.route('/')
+def home():
+    return "Bot is alive!"
+
+def run_flask():
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
+
+def keep_alive():
+    Thread(target=run_flask, daemon=True).start()
 
 TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = int(os.getenv("CHAT_ID", "0"))
@@ -181,6 +195,7 @@ async def gold_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(res["text"])
 
 async def main():
+        keep_alive()
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("gold", gold_cmd))
