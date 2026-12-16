@@ -38,8 +38,6 @@ def find_zone(df):
     last = df.iloc[-1]
     prev = df.iloc[-2]
     price = float(last['Close'])
-    # Простая логика: смотрим последние свечи
-    # Imbalance: большая свеча
     body = abs(float(last['Close']) - float(last['Open']))
     avg_body = 0
     for i in range(max(0, len(df)-10), len(df)):
@@ -51,7 +49,6 @@ def find_zone(df):
         else:
             zone = "Imbalance вниз"
     else:
-        # FVG / Order Block - упрощенно по последней структуре
         if price > float(prev['High']):
             zone = "Пробой вверх - ждем ретест"
         elif price < float(prev['Low']):
