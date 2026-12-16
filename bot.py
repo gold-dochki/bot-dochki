@@ -1,43 +1,36 @@
 import os
+import time
+import requests
+import yfinance as yf
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+# === ПОРТ ДЛЯ RENDER ===
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"OK")
+    def log_message(self, *a): pass
 def keep_alive():
     port = int(os.environ.get("PORT", 10000))
-    class H(BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b"Bot is alive")
-        def log_message(self, *a):
-            pass
     HTTPServer(("0.0.0.0", port), H).serve_forever()
-
 threading.Thread(target=keep_alive, daemon=True).start()
-import time, requests, yfinance as yf, os
+
 TOKEN = os.getenv("TOKEN")
-CHAT_FILE = "chat_id.txt"
+CHAT_ID = os.getenv("CHAT_ID", "")
 
-def load_chat():
-    try:
-        with open(CHAT_FILE) as f: return f.read().strip()
-    except: return ""
-
-def save_chat(cid):
-    with open(CHAT_FILE, "w") as f: f.write(str(cid))
-
-CHAT_ID = load_chat()
-
-def send(msg, cid=None):
-    cid = cid or CHAT_ID
-    if not cid: return
+def send(msg, keyboard=False):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    try: requests.post(url, json={"chat_id": cid, "text": msg, "parse_mode": "HTML"}, timeout=10)
+    data = {"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}
+    if keyboard:
+        data["reply_markup"] = {"keyboard": [[{"text": "🔍 ПРОВЕРИТЬ ЗОЛОТО"}]], "resize_keyboard": True}
+    try:
+        requests.post(url, json=data, timeout=10)
     except: pass
 
-def get_data(tf):
-    df = yf.download("PAXG-USD", period="5d", interval=tf, progress=False)
-    try: df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
+def get_data(tf, period="5d"):
+    df = yf.download("PAXG-USD", period=period, interval=tf, progress=False)
+    try:
+        df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
     except: pass
     return df
 
@@ -59,40 +52,113 @@ def find_ifvg(df):
     if gap_down and price > df['High'].iloc[-2]: return "iFVG ВНИЗ"
     return False
 
-def check_signal():
-    df_1h = get_data("1h"); df_5m = get_data("5m"); df_15m = get_data("15m")
-    price = float(df_1h['Close'].iloc[-1])
-    r = f"🟡 <b>GOLD: {price:.1f}</b>\n\n"
-    c5 = find_choch(df_5m); i5 = find_ifvg(df_5m)
-    r += f"<b>1H -&gt; 5M:</b>\nCHoCH: {c5 if c5 else 'нет'}\n iFVG: {i5 if i5 else 'нет'}\n"
-    if c5 and i5:
-        d = "ВВЕРХ 🟢" if "ВВЕРХ" in c5 else "ВНИЗ 🔴"
-        r += f"<b>✅ ЗОНА: 2 подтверждения! Вход {d}</b>\n\n"
-    else: r += "ЖДИ - нет 2-х подтверждений\n\n"
-    c15 = find_choch(df_15m); i15 = find_ifvg(df_15m)
-    r += f"<b>4H -&gt; 15M:</b>\nCHoCH: {c15 if c15 else 'нет'}\n iFVG: {i15 if i15 else 'нет'}\n"
-    if c15 and i15:
-        d = "ВВЕРХ 🟢" if "ВВЕРХ" in c15 else "ВНИЗ 🔴"
+def find_wick(df):
+    if len(df) < 2: return False
+    c = df.iloc[-1]
+    body = abs(c['Close'] - c['Open'])
+    up_wick = c['High'] - max(c['Close'], c['Open'])
+    down_wick = min(c['Close'], c['Open']) - c['Low']
+    if body == 0: return False
+    if up_wick > body * 2: return "Фитиль сверху"
+    if down_wick > body * 2: return "Фитиль снизу"
+    return False
+
+def find_false_breakout(df):
+    if len(df) < 5: return False
+    prev_high = df['High'].iloc[-5:-1].max()
+    prev_low = df['Low'].iloc[-5:-1].min()
+    last = df.iloc[-1]
+    if df['High'].iloc[-2] > prev_high and last['Close'] < prev_high:
+        return "Ложный пробой вверх"
+    if df['Low'].iloc[-2] < prev_low and last['Close'] > prev_low:
+        return "Ложный пробой вниз"
+    return False
+
+def find_liquidity(df):
+    if len(df) < 10: return False
+    highs = df['High'].iloc[-10:]
+    lows = df['Low'].iloc[-10:]
+    if (highs.max() - highs.min()) / highs.max() < 0.001:
+        return "Ликвидность сверху"
+    if (lows.max() - lows.min()) / lows.max() < 0.001:
+        return "Ликвидность снизу"
+    return False
+
+def find_fvl(df):
+    if len(df) < 5: return False
+    gap_up = df['Low'].iloc[-3] > df['High'].iloc[-5]
+    gap_down = df['High'].iloc[-3] < df['Low'].iloc[-5]
+    price = df['Close'].iloc[-1]
+    if gap_up and df['High'].iloc[-5] < price < df['Low'].iloc[-3]:
+        return "FVL - цена в гэпе"
+    if gap_down and df['Low'].iloc[-5] > price > df['High'].iloc[-3]:
+        return "FVL - цена в гэпе"
+    return False
+
+def find_zone(df):
+    if len(df) < 5: return False
+    gap_up = df['Low'].iloc[-2] > df['High'].iloc[-4]
+    gap_down = df['High'].iloc[-2] < df['Low'].iloc[-4]
+    if gap_up: return "Зона: Imbalance вверх"
+    if gap_down: return "Зона: Imbalance вниз"
+    return False
+
+def check_pair(df_fast, label):
+    c = find_choch(df_fast)
+    i = find_ifvg(df_fast)
+    w = find_wick(df_fast)
+    f = find_false_breakout(df_fast)
+    liq = find_liquidity(df_fast)
+    fvl = find_fvl(df_fast)
+    zone = find_zone(df_fast)
+    r = f"<b>{label}:</b>\n"
+    r += f"Зона: {zone if zone else 'нет'}\n"
+    r += f"Ликвидность: {liq if liq else 'нет'}\n"
+    r += f"FVL: {fvl if fvl else 'нет'}\n"
+    r += f"Фитиль: {w if w else 'нет'}\n"
+    r += f"Ложный пробой: {f if f else 'нет'}\n"
+    r += f"iFVG: {i if i else 'нет'}\n"
+    r += f"CHoCH: {c if c else 'нет'}\n"
+    if zone and c and i:
+        d = "ВВЕРХ" if "ВВЕРХ" in c else "ВНИЗ"
         r += f"<b>✅ ЗОНА: 2 подтверждения! Вход {d}</b>\n"
-    else: r += "ЖДИ\n"
-    r += "\n<i>FVL: у ликвидности ждем 4: Фитиль + Ложный пробой + iFVG + CHoCH</i>"
+    elif liq and w and f and i and c:
+        d = "ВВЕРХ" if "ВВЕРХ" in c else "ВНИЗ"
+        r += f"<b>✅ ЛИКВИДНОСТЬ: 4 подтверждения! Вход {d}</b>\n"
+    else:
+        r += "ЖДИ - нет полных подтверждений\n"
+    r += "\n"
     return r
 
-print("Бот дочки запущен в облаке...")
-offset = 0; last = ""
+def check_signal():
+    df_1h = get_data("1h")
+    df_5m = get_data("5m")
+    df_15m = get_data("15m")
+    price = float(df_1h['Close'].iloc[-1])
+    r = f"GOLD: {price:.1f}\n\n"
+    r += check_pair(df_5m, "1H -> 5M")
+    r += check_pair(df_15m, "4H -> 15M")
+    return r
+
+print("Бот дочки запущен - полная версия...")
+offset = 0
+last = ""
 while True:
     try:
         upd = requests.get(f"https://api.telegram.org/bot{TOKEN}/getUpdates?timeout=10&offset={offset}").json()
         for u in upd.get("result", []):
             offset = u['update_id'] + 1
-            msg = u.get("message", {}); txt = msg.get("text", "")
-            CHAT_ID = str(msg.get("chat", {}).get("id", ""))
-            save_chat(CHAT_ID)
+            msg = u.get("message", {})
+            txt = msg.get("text", "")
+            if msg.get("chat", {}).get("id"):
+                CHAT_ID = str(msg.get("chat", {}).get("id", ""))
             if txt in ["/start", "🔍 ПРОВЕРИТЬ ЗОЛОТО", "Проверить"]:
-                send(check_signal())
+                send(check_signal(), keyboard=True)
         sig = check_signal()
-        if "✅ ЗОНА" in sig and sig != last:
-            if CHAT_ID: send("🚨 <b>АВТОСИГНАЛ ДОЧКИ!</b>\n\n" + sig)
+        if "✅" in sig and sig != last:
+            if CHAT_ID:
+                send("🚨 АВТОСИГНАЛ ДОЧКИ!\n\n" + sig, keyboard=True)
             last = sig
-    except Exception as e: print("Ошибка:", e)
+    except Exception as e:
+        print("Ошибка:", e)
     time.sleep(60)
