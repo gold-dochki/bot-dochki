@@ -1,164 +1,119 @@
 import os
-import time
-import requests
+import logging
 import yfinance as yf
+import pandas as pd
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes
+from flask import Flask
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
-# === ПОРТ ДЛЯ RENDER ===
-class H(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"OK")
-    def log_message(self, *a): pass
-def keep_alive():
+TOKEN = os.getenv("BOT_TOKEN", "8414104227:AAF2mY5eM4K1e4P8o0dG1K4gB6lDkLrR_2c")
+app_flask = Flask(__name__)
+
+@app_flask.route('/')
+def home():
+    return "Bot Gold is alive!"
+
+def run_flask():
     port = int(os.environ.get("PORT", 10000))
-    HTTPServer(("0.0.0.0", port), H).serve_forever()
-threading.Thread(target=keep_alive, daemon=True).start()
+    app_flask.run(host="0.0.0.0", port=port)
 
-TOKEN = os.getenv("TOKEN")
-CHAT_ID = os.getenv("CHAT_ID", "")
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-def send(msg, keyboard=False):
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    data = {"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}
-    if keyboard:
-        data["reply_markup"] = {"keyboard": [[{"text": "🔍 ПРОВЕРИТЬ ЗОЛОТО"}]], "resize_keyboard": True}
+def get_candles(timeframe):
     try:
-        requests.post(url, json=data, timeout=10)
-    except: pass
-
-def get_data(tf, period="5d"):
-    df = yf.download("PAXG-USD", period=period, interval=tf, progress=False)
-    try:
-        df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
-    except: pass
-    return df
-
-def find_choch(df):
-    if len(df) < 10: return None
-    last = df.iloc[-1]
-    prev_high = df['High'].iloc[-10:-1].max()
-    prev_low = df['Low'].iloc[-10:-1].min()
-    if last['Close'] > prev_high: return "CHoCH ВВЕРХ"
-    if last['Close'] < prev_low: return "CHoCH ВНИЗ"
-    return None
-
-def find_ifvg(df):
-    if len(df) < 5: return False
-    gap_up = df['Low'].iloc[-2] > df['High'].iloc[-4]
-    gap_down = df['High'].iloc[-2] < df['Low'].iloc[-4]
-    price = df['Close'].iloc[-1]
-    if gap_up and price < df['Low'].iloc[-2]: return "iFVG ВВЕРХ"
-    if gap_down and price > df['High'].iloc[-2]: return "iFVG ВНИЗ"
-    return False
-
-def find_wick(df):
-    if len(df) < 2: return False
-    c = df.iloc[-1]
-    body = abs(c['Close'] - c['Open'])
-    up_wick = c['High'] - max(c['Close'], c['Open'])
-    down_wick = min(c['Close'], c['Open']) - c['Low']
-    if body == 0: return False
-    if up_wick > body * 2: return "Фитиль сверху"
-    if down_wick > body * 2: return "Фитиль снизу"
-    return False
-
-def find_false_breakout(df):
-    if len(df) < 5: return False
-    prev_high = df['High'].iloc[-5:-1].max()
-    prev_low = df['Low'].iloc[-5:-1].min()
-    last = df.iloc[-1]
-    if df['High'].iloc[-2] > prev_high and last['Close'] < prev_high:
-        return "Ложный пробой вверх"
-    if df['Low'].iloc[-2] < prev_low and last['Close'] > prev_low:
-        return "Ложный пробой вниз"
-    return False
-
-def find_liquidity(df):
-    if len(df) < 10: return False
-    highs = df['High'].iloc[-10:]
-    lows = df['Low'].iloc[-10:]
-    if (highs.max() - highs.min()) / highs.max() < 0.001:
-        return "Ликвидность сверху"
-    if (lows.max() - lows.min()) / lows.max() < 0.001:
-        return "Ликвидность снизу"
-    return False
-
-def find_fvl(df):
-    if len(df) < 5: return False
-    gap_up = df['Low'].iloc[-3] > df['High'].iloc[-5]
-    gap_down = df['High'].iloc[-3] < df['Low'].iloc[-5]
-    price = df['Close'].iloc[-1]
-    if gap_up and df['High'].iloc[-5] < price < df['Low'].iloc[-3]:
-        return "FVL - цена в гэпе"
-    if gap_down and df['Low'].iloc[-5] > price > df['High'].iloc[-3]:
-        return "FVL - цена в гэпе"
-    return False
+        ticker = yf.Ticker("GC=F")
+        df = ticker.history(period="5d", interval=timeframe)
+        if df.empty:
+            return None
+        return df
+    except Exception as e:
+        logger.error(f"Ошибка yfinance {timeframe}: {e}")
+        return None
 
 def find_zone(df):
-    if len(df) < 5: return False
-    gap_up = df['Low'].iloc[-2] > df['High'].iloc[-4]
-    gap_down = df['High'].iloc[-2] < df['Low'].iloc[-4]
-    if gap_up: return "Зона: Imbalance вверх"
-    if gap_down: return "Зона: Imbalance вниз"
-    return False
-
-def check_pair(df_fast, label):
-    c = find_choch(df_fast)
-    i = find_ifvg(df_fast)
-    w = find_wick(df_fast)
-    f = find_false_breakout(df_fast)
-    liq = find_liquidity(df_fast)
-    fvl = find_fvl(df_fast)
-    zone = find_zone(df_fast)
-    r = f"<b>{label}:</b>\n"
-    r += f"Зона: {zone if zone else 'нет'}\n"
-    r += f"Ликвидность: {liq if liq else 'нет'}\n"
-    r += f"FVL: {fvl if fvl else 'нет'}\n"
-    r += f"Фитиль: {w if w else 'нет'}\n"
-    r += f"Ложный пробой: {f if f else 'нет'}\n"
-    r += f"iFVG: {i if i else 'нет'}\n"
-    r += f"CHoCH: {c if c else 'нет'}\n"
-    if zone and c and i:
-        d = "ВВЕРХ" if "ВВЕРХ" in c else "ВНИЗ"
-        r += f"<b>✅ ЗОНА: 2 подтверждения! Вход {d}</b>\n"
-    elif liq and w and f and i and c:
-        d = "ВВЕРХ" if "ВВЕРХ" in c else "ВНИЗ"
-        r += f"<b>✅ ЛИКВИДНОСТЬ: 4 подтверждения! Вход {d}</b>\n"
+    if df is None or len(df) < 5:
+        return "Нет данных", 0, 0
+    last = df.iloc[-1]
+    prev = df.iloc[-2]
+    price = float(last['Close'])
+    # Простая логика: смотрим последние свечи
+    # Imbalance: большая свеча
+    body = abs(float(last['Close']) - float(last['Open']))
+    avg_body = 0
+    for i in range(max(0, len(df)-10), len(df)):
+        avg_body += abs(float(df.iloc[i]['Close']) - float(df.iloc[i]['Open']))
+    avg_body = avg_body / 10 if avg_body else 1
+    if body > avg_body * 1.5:
+        if float(last['Close']) > float(last['Open']):
+            zone = "Imbalance вверх"
+        else:
+            zone = "Imbalance вниз"
     else:
-        r += "ЖДИ - нет полных подтверждений\n"
-    r += "\n"
-    return r
+        # FVG / Order Block - упрощенно по последней структуре
+        if price > float(prev['High']):
+            zone = "Пробой вверх - ждем ретест"
+        elif price < float(prev['Low']):
+            zone = "Пробой вниз - ждем ретест"
+        else:
+            zone = "Консолидация - ждем пробой"
+    high = float(last['High'])
+    low = float(last['Low'])
+    return zone, high, low
 
-def check_signal():
-    df_1h = get_data("1h")
-    df_5m = get_data("5m")
-    df_15m = get_data("15m")
-    price = float(df_1h['Close'].iloc[-1])
-    r = f"GOLD: {price:.1f}\n\n"
-    r += check_pair(df_5m, "1H -> 5M")
-    r += check_pair(df_15m, "4H -> 15M")
-    return r
+def analyze_gold():
+    df_1h = get_candles("1h")
+    df_5m = get_candles("5m")
+    df_4h = get_candles("4h")
+    df_15m = get_candles("15m")
+    if df_1h is None:
+        return "⚠️ Нет данных по золоту, попробуй чуть позже."
+    price = float(df_1h.iloc[-1]['Close'])
+    zone_1h, h1, l1 = find_zone(df_1h)
+    zone_5m, h5, l5 = find_zone(df_5m)
+    zone_4h, h4, l4 = find_zone(df_4h)
+    zone_15m, h15, l15 = find_zone(df_15m)
+    text = f"""👑 <b>ЗОЛОТО - АНАЛИЗ</b>
+💰 Цена: <b>{price:.1f}</b>
 
-print("Бот дочки запущен - полная версия...")
-offset = 0
-last = ""
-while True:
-    try:
-        upd = requests.get(f"https://api.telegram.org/bot{TOKEN}/getUpdates?timeout=10&offset={offset}").json()
-        for u in upd.get("result", []):
-            offset = u['update_id'] + 1
-            msg = u.get("message", {})
-            txt = msg.get("text", "")
-            if msg.get("chat", {}).get("id"):
-                CHAT_ID = str(msg.get("chat", {}).get("id", ""))
-            if txt in ["/start", "🔍 ПРОВЕРИТЬ ЗОЛОТО", "Проверить"]:
-                send(check_signal(), keyboard=True)
-        sig = check_signal()
-        if "✅" in sig and sig != last:
-            if CHAT_ID:
-                send("🚨 АВТОСИГНАЛ ДОЧКИ!\n\n" + sig, keyboard=True)
-            last = sig
-    except Exception as e:
-        print("Ошибка:", e)
-    time.sleep(60)
+<b>🔗 Связка 1: 1H → 5M</b>
+1H: {zone_1h}
+5M: {zone_5m}
+
+<b>🔗 Связка 2: 4H → 15M</b>
+4H: {zone_4h}
+15M: {zone_15m}
+
+<i>Связка = старший таймфрейм дает направление, младший - точку входа.</i>
+"""
+    return text
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [[InlineKeyboardButton("👑 ПРОВЕРИТЬ ЗОЛОТО", callback_data="check_gold")]]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.message.reply_text(
+        "👋 Привет! Я бот для анализа Золота.\n\nНажми кнопку ниже, чтобы получить свежий анализ.",
+        reply_markup=reply_markup
+    )
+
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if query.data == "check_gold":
+        await query.edit_message_text("⏳ Анализирую золото...")
+        text = analyze_gold()
+        keyboard = [[InlineKeyboardButton("🔄 ПРОВЕРИТЬ ЕЩЁ РАЗ", callback_data="check_gold")]]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.edit_message_text(text, parse_mode="HTML", reply_markup=reply_markup)
+
+def main():
+    threading.Thread(target=run_flask, daemon=True).start()
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(button_handler))
+    print("Бот Золото запущен - только золото!")
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
