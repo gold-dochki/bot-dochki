@@ -195,7 +195,7 @@ async def gold_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(res["text"])
 
 async def main():
-        keep_alive()
+    keep_alive()
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("gold", gold_cmd))
