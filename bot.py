@@ -6,6 +6,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes
 from flask import Flask
 import threading
+import asyncio
 
 TOKEN = os.getenv("BOT_TOKEN", "8414104227:AAF2mY5eM4K1e4P8o0dG1K4gB6lDkLrR_2c")
 app_flask = Flask(__name__)
@@ -110,7 +111,9 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_handler))
     print("Бот Золото запущен - только золото!")
+    asyncio.set_event_loop(asyncio.new_event_loop())
     app.run_polling()
+       
 
 if __name__ == "__main__":
     main()
