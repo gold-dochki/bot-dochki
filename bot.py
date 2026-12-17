@@ -200,6 +200,7 @@ def main():
     app.add_handler(CommandHandler("gold", gold_cmd))
     # Авто: каждую минуту, шлет только если все условия совпали
     app.job_queue.run_repeating(check_auto, interval=60, first=10)
+    asyncio.set_event_loop(asyncio.new_event_loop())
     app.run_polling()
 
 if __name__ == "__main__":
