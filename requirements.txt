@@ -1,5 +1,4 @@
-python-telegram-bot[job-queue]==21.4
+Flask
 yfinance
 pandas
-Flask
-requests
+pyTelegramBotAPI
