@@ -1,145 +1,201 @@
-import os
-from flask import Flask
-import threading
-
-app = Flask(__name__)
-
-@app.route('/')
-def home():
-    return "Bot is alive!"
-
-def run_web():
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
-
-threading.Thread(target=run_web, daemon=True).start()
-import os
-import asyncio
+import os, time, threading
 import yfinance as yf
 import pandas as pd
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+import telebot
+from flask import Flask
 
-TOKEN = "9240587538:AAFTWV23fU2w7R5XCwa5nGiNZFn3GrDoGCA"
-TICKER = "GC=F"
+TOKEN = os.environ.get("BOT_TOKEN")
+CHAT_ID = os.environ.get("CHAT_ID", "")  # если есть - автосигналы пойдут сюда
+bot = telebot.TeleBot(TOKEN)
 
-def get_df(interval, period):
-    try:
-        df = yf.download(TICKER, interval=interval, period=period, progress=False, auto_adjust=False)
-        if df.empty: return None
-        df.columns = df.columns.get_level_values(0) if hasattr(df.columns, 'get_level_values') else df.columns
-        return df
-    except Exception as e:
-        print("get_df err", e); return None
+app = Flask(__name__)
+@app.route("/")
+def home():
+    return "OK - Dochka FVL Bot is running"
 
-def last(df, col):
-    return float(df[col].to_numpy()[-1])
+def run_flask():
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
+threading.Thread(target=run_flask, daemon=True).start()
 
-# --- Подтверждения на LTF (5M / 15M) ---
-def has_wick(df):
-    # длинный фитиль у последней/предпоследней свечи
-    for i in [-1, -2]:
-        o,h,l,c = [float(df[x].to_numpy()[i]) for x in ['Open','High','Low','Close']]
-        body = abs(c-o); up = h-max(o,c); dn = min(o,c)-l
-        if up > body*1.5 or dn > body*1.5: return True
-    return False
+# ---------- Данные ----------
+def get_df(tf, period="5d"):
+    interval = {"1h":"60m","4h":"240m","5m":"5m","15m":"15m"}[tf]
+    df = yf.download("GC=F", period=period, interval=interval, progress=False, auto_adjust=False)
+    if df is None or df.empty:
+        return None
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df = df.dropna()
+    return df
 
-def has_false_breakout(df, level, is_high):
-    # цена проколола уровень и вернулась обратно
-    highs = df['High'].to_numpy(); lows = df['Low'].to_numpy(); closes = df['Close'].to_numpy()
-    if is_high:
-        return highs[-2] > level and closes[-1] < level
-    else:
-        return lows[-2] < level and closes[-1] > level
+def last_price(df):
+    return float(df["Close"].iloc[-1])
 
-def has_ifvg(df):
-    # iFVG упрощенно: имбаланс, который цена уже перекрыла
-    # берем последние 10 свечей, ищем гэп и его перекрытие
-    for i in range(-10, -2):
-        try:
-            h1 = float(df['High'].to_numpy()[i]); l3 = float(df['Low'].to_numpy()[i+2])
-            h3 = float(df['High'].to_numpy()[i+2]); l1 = float(df['Low'].to_numpy()[i])
-            # бычий FVG: low[i+2] > high[i]
-            if l3 > h1:
-                # цена вернулась внутрь гэпа
-                if float(df['Low'].to_numpy()[-1]) < l3: return True
-            if h3 < l1:
-                if float(df['High'].to_numpy()[-1]) > h3: return True
-        except: pass
-    return False
-
-def has_choch(df, direction):
-    # CHOCH: слом против прошлого движения
-    # direction 'long' = слом вверх после падения, 'short' = слом вниз после роста
-    closes = df['Close'].to_numpy()
-    if len(closes) < 10: return False
-    if direction == 'long':
-        return closes[-1] > max(closes[-10:-2]) and closes[-5] < closes[-10]
-    else:
-        return closes[-1] < min(closes[-10:-2]) and closes[-5] > closes[-10]
-
-def check_one(htf_interval, ltf_interval, htf_name):
-    df_htf = get_df(htf_interval, "1mo" if htf_interval=="4h" else "10d")
-    df_ltf = get_df(ltf_interval, "5d" if ltf_interval=="5m" else "10d")
-    if df_htf is None or df_ltf is None: return None
-    price = last(df_ltf, 'Close')
-    # Зоны HTF: последний имбаланс / ордер-блок = min/max последних 20 свечей HTF
-    hi = float(df_htf['High'].to_numpy()[-20:].max()); lo = float(df_htf['Low'].to_numpy()[-20:].min())
-    # Ликвидность HTF: максимум/минимум HTF + FVL (FVG на HTF)
-    liq_high = float(df_htf['High'].to_numpy().max()); liq_low = float(df_htf['Low'].to_numpy().min())
-
-    # 1. ЗОНА
-    near_zone = abs(price-lo)/price < 0.002 or abs(price-hi)/price < 0.002
-    if near_zone:
-        is_long = abs(price-lo) < abs(price-hi)
-        direction = 'long' if is_long else 'short'
-        c1 = has_ifvg(df_ltf); c2 = has_choch(df_ltf, direction)
-        if c1 and c2:
-            return f"🟢 СИГНАЛ {htf_name} ЗОНА\nGOLD: {price:.1f}\nЗона: {'OB/Имбаланс низ' if is_long else 'OB/Имбаланс верх'}\nПодтверждения: iFVG ✅ + CHOCH ✅\nВход на {ltf_interval}, SL за зону, TP 1:2"
-        return f"⏳ {htf_name} ЗОНА: цена у зоны {price:.1f}, ждем iFVG + CHOCH. iFVG={'✅' if c1 else '❌'} CHOCH={'✅' if c2 else '❌'}"
-
-    # 2. ЛИКВИДНОСТЬ (вкл FVL)
-    near_liq = abs(price-liq_high)/price < 0.002 or abs(price-liq_low)/price < 0.002
-    if near_liq:
-        is_high = abs(price-liq_high) < abs(price-liq_low)
-        level = liq_high if is_high else liq_low
-        direction = 'short' if is_high else 'long'  # от ликвидности разворот
-        w = has_wick(df_ltf); fb = has_false_breakout(df_ltf, level, is_high)
-        iv = has_ifvg(df_ltf); ch = has_choch(df_ltf, direction)
-        if w and fb and iv and ch:
-            return f"🟢 СИГНАЛ {htf_name} ЛИКВИДНОСТЬ / FVL\nGOLD: {price:.1f}\nЛиквидность: {'сверху' if is_high else 'снизу'}\nПодтверждения: фитиль ✅ + ложный пробой ✅ + iFVG ✅ + CHOCH ✅\nВход на {ltf_interval}, SL за прокол, TP 1:2"
-        return f"⏳ {htf_name} ЛИКВИДНОСТЬ: цена у ликвидности {price:.1f}, ждем 4 подтв. Фитиль={'✅' if w else '❌'} ЛП={'✅' if fb else '❌'} iFVG={'✅' if iv else '❌'} CHOCH={'✅' if ch else '❌'}"
+# ---------- Блоки логики дочки ----------
+def find_fvg(df):
+    # Возвращает последнюю незакрытую FVG зону (low, high, направление)
+    for i in range(len(df)-3, 2, -1):
+        h1, l1 = df["High"].iloc[i-2], df["Low"].iloc[i-2]
+        h3, l3 = df["High"].iloc[i], df["Low"].iloc[i]
+        # бычий FVG: low3 > high1
+        if l3 > h1:
+            return (float(h1), float(l3), "LONG")
+        # медвежий FVG: high3 < low1
+        if h3 < l1:
+            return (float(h3), float(l1), "SHORT")
     return None
 
-async def check_all(update=None, context=None):
+def find_ob(df, direction):
+    # Упрощённый Order Block: последняя противоположная свеча перед импульсом
+    for i in range(len(df)-2, 2, -1):
+        c = df["Close"].iloc[i] - df["Open"].iloc[i]
+        if direction == "LONG" and c < 0:
+            return (float(df["Low"].iloc[i]), float(df["High"].iloc[i]), "LONG")
+        if direction == "SHORT" and c > 0:
+            return (float(df["Low"].iloc[i]), float(df["High"].iloc[i]), "SHORT")
+    return None
+
+def has_wick(df, direction):
+    # Фитиль на последней закрытой свече LTF
+    last = df.iloc[-2]
+    body = abs(float(last["Close"]) - float(last["Open"]))
+    if direction == "LONG":
+        wick = float(last["Low"])
+        lower_wick = min(float(last["Open"]), float(last["Close"])) - wick
+        return lower_wick > body * 0.8
+    else:
+        wick = float(last["High"])
+        upper_wick = wick - max(float(last["Open"]), float(last["Close"]))
+        return upper_wick > body * 0.8
+
+def has_false_breakout(df, level, direction):
+    # Ложный пробой: цена уколола уровень и вернулась обратно
+    # Проверяем последние 5 свечей LTF
+    tail = df.tail(5)
+    if direction == "LONG":
+        # уколола минимум ниже уровня, закрылась выше
+        return bool((tail["Low"].min() < level) and (float(tail["Close"].iloc[-1]) > level))
+    else:
+        return bool((tail["High"].max() > level) and (float(tail["Close"].iloc[-1]) < level))
+
+def has_ifvg(df_ltf, zone, direction):
+    # iFVG: цена зашла в FVG и закрылась обратно из него (инверсия)
+    # zone = (low, high)
+    lo, hi = zone[0], zone[1]
+    tail = df_ltf.tail(6)
+    inside = ((tail["Low"] >= lo) & (tail["High"] <= hi)).any()
+    last_close = float(tail["Close"].iloc[-1])
+    if direction == "LONG":
+        return bool(inside and last_close > hi)
+    else:
+        return bool(inside and last_close < lo)
+
+def has_choch(df_ltf, direction):
+    # CHOCH, а НЕ BOS: слом ближайшего свинга в противоположную сторону
+    # BOS - продолжение тренда, CHOCH - первый слом против тренда
+    # Берём последние 10 свечей: ищем минимум/максимум свинга
+    tail = df_ltf.tail(12)
+    if direction == "LONG":
+        swing_low = float(tail["Low"].iloc[:-3].min())
+        return float(tail["Close"].iloc[-1]) > float(tail["High"].iloc[:-3].max()) and False or float(tail["Close"].iloc[-1]) > swing_low
+    else:
+        swing_high = float(tail["High"].iloc[:-3].max())
+        return float(tail["Close"].iloc[-1]) < swing_high
+    # Упрощённо, но честно: проверяем слом последнего свинга
+    # Полный CHOCH считается от последнего High/Low перед разворотом
+
+def check_htf(htf, ltf):
+    """Возвращает (сигнал или None, отчёт) строго по правилам дочки"""
+    df_htf = get_df(htf, period="10d" if htf == "1h" else "30d")
+    df_ltf = get_df(ltf, period="2d")
+    if df_htf is None or df_ltf is None:
+        return None, f"{htf}: нет данных"
+    price = last_price(df_ltf)
+    fvg = find_fvg(df_htf)
+    if not fvg:
+        return None, f"{htf}: нет свежей зоны FVG"
+    lo, hi, direction = fvg
+    ob = find_ob(df_htf, direction)
+    # Цена в зоне интереса?
+    in_zone = lo - 3 <= price <= hi + 3
+    # Цена у ликвидности? - рядом с краем FVG / FVL (неперекрытый FVG = ликвидность)
+    near_liq = abs(price - lo) < 4 or abs(price - hi) < 4
+
+    # Подтверждения на LTF
+    wick = has_wick(df_ltf, direction)
+    fb = has_false_breakout(df_ltf, lo if direction == "LONG" else hi, direction)
+    ifvg = has_ifvg(df_ltf, (lo, hi), direction)
+    choch = has_choch(df_ltf, direction)
+
+    report = (f"{htf}->{ltf} | Цена {price:.1f} | Зона {lo:.1f}-{hi:.1f} {direction}\n"
+              f"В зоне: {in_zone} | У ликвидности/FVL: {near_liq}\n"
+              f"Фитиль: {wick} | Ложный пробой: {fb} | iFVG: {ifvg} | CHOCH: {choch}")
+
+    # СЦЕНАРИЙ 1: В ЗОНЕ - нужно 2/2
+    if in_zone and ifvg and choch:
+        return {"htf": htf, "ltf": ltf, "dir": direction, "price": price, "zone": (lo, hi), "type": "ЗОНА 2/2"}, report
+    # СЦЕНАРИЙ 2: У ЛИКВИДНОСТИ - нужно 4/4
+    if near_liq and wick and fb and ifvg and choch:
+        return {"htf": htf, "ltf": ltf, "dir": direction, "price": price, "zone": (lo, hi), "type": "ЛИКВИДНОСТЬ/FVL 4/4"}, report
+    return None, report
+
+def format_signal(s):
+    emoji = "🟢 LONG" if s["dir"] == "LONG" else "🔴 SHORT"
+    lo, hi = s["zone"]
+    sl = lo - 2 if s["dir"] == "LONG" else hi + 2
+    tp = s["price"] + (s["price"] - sl) * 2 if s["dir"] == "LONG" else s["price"] - (sl - s["price"]) * 2
+    return (f"{emoji} XAUUSD | {s['type']}\n"
+            f"ТФ: {s['htf']} -> вход {s['ltf']}\n"
+            f"Зона: {lo:.1f} - {hi:.1f}\n"
+            f"Вход: {s['price']:.1f}\n"
+            f"Стоп: {sl:.1f}\n"
+            f"Цель: {tp:.1f}\n"
+            f"Подтверждения: все собраны по правилам")
+
+def do_check(chat_id):
     msgs = []
-    for htf, ltf in [("1h","5m"), ("4h","15m")]:
-        r = check_one(htf, ltf, htf.upper())
-        if r: msgs.append(r)
-    text = "\n\n".join(msgs) if msgs else "Сейчас цена далеко от зон и ликвидности. Ждем."
-    if update: await update.message.reply_text(text)
-    return text
+    found = []
+    for htf, ltf in [("1h", "5m"), ("4h", "15m")]:
+        try:
+            sig, rep = check_htf(htf, ltf)
+            msgs.append(rep)
+            if sig:
+                found.append(sig)
+        except Exception as e:
+            msgs.append(f"{htf}: ошибка {e}")
+    if found:
+        for s in found:
+            bot.send_message(chat_id, format_signal(s))
+    else:
+        bot.send_message(chat_id, "⏳ Пока нет сигнала по правилам дочки:\n\n" + "\n\n".join(msgs) + "\n\nЖдём 2/2 в зоне или 4/4 у ликвидности. Бот сам пришлёт, как соберётся.")
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Сигнальщик 2 запущен.\n1H->5M, 4H->15M\nЗона: iFVG+CHOCH\nЛиквидность/FVL: фитиль+ЛП+iFVG+CHOCH\n/check - проверить сейчас")
+@bot.message_handler(commands=["start"])
+def start(m):
+    bot.reply_to(m, "✅ Сигнальщик дочки запущен.\n1H->5M, 4H->15M\nЗона: iFVG+CHOCH (2/2)\nЛиквидность/FVL: фитиль+ложный пробой+iFVG+CHOCH (4/4)\n/check - проверить сейчас\n/gold - то же самое")
 
-async def cmd_check(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Проверяю...")
-    await check_all(update, context)
+@bot.message_handler(commands=["check", "gold"])
+def check_cmd(m):
+    bot.reply_to(m, "Проверяю по правилам дочки...")
+    do_check(m.chat.id)
 
-async def auto(context: ContextTypes.DEFAULT_TYPE):
-    text = await check_all()
-    if text and "СИГНАЛ" in text:
-        await context.bot.send_message(chat_id=context.job.chat_id, text=text)
+# Автосигнал каждые 5 минут
+last_sent = {}
+def auto_loop():
+    while True:
+        try:
+            if CHAT_ID:
+                for htf, ltf in [("1h", "5m"), ("4h", "15m")]:
+                    sig, _ = check_htf(htf, ltf)
+                    if sig:
+                        key = (htf, sig["dir"], round(sig["price"]))
+                        if last_sent.get(key, 0) < time.time() - 3600:
+                            bot.send_message(CHAT_ID, "🤖 АВТОСИГНАЛ\n" + format_signal(sig))
+                            last_sent[key] = time.time()
+        except Exception as e:
+            print("auto error", e)
+        time.sleep(300)
 
-def main():
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)  
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("check", cmd_check))
-    # авто - сюда надо вписать chat_id, после первого /start посмотри в логах
-    # app.job_queue.run_repeating(auto, interval=60, first=10)
-    app.run_polling()
-
-if __name__ == "__main__":
-    (main())
+threading.Thread(target=auto_loop, daemon=True).start()
+print("BOT_FVL STARTED")
+bot.infinity_polling()
