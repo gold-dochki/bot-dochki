@@ -194,14 +194,14 @@ async def gold_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.message.reply_text(res["text"])
 
-async def main():
+ def main():
     keep_alive()
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("gold", gold_cmd))
     # Авто: каждую минуту, шлет только если все условия совпали
     app.job_queue.run_repeating(check_auto, interval=60, first=10)
-    await app.run_polling()
+     app.run_polling()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
