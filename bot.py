@@ -109,7 +109,7 @@ def analyze():
     df_5m = get_df("5m", "2d")
     df_15m = get_df("15m", "5d")
     df_1h = get_df("60m", "10d")
-    df_4h = get_df("240m", "1mo")
+    df_4h = get_df("4h", "1mo")
     if df_5m.empty: return None
 
     price = float(df_5m['Close'].iloc[-1])
