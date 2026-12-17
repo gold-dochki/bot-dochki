@@ -1,4 +1,7 @@
-import os,import asyncio asyncio, yfinance as yf, pandas as pd
+import os
+import asyncio
+import yfinance as yf
+import pandas as pd
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
