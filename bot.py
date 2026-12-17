@@ -193,8 +193,7 @@ async def gold_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Нет данных, попробуй через минуту")
         return
     await update.message.reply_text(res["text"])
-
- def main():
+def main():
     keep_alive()
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
