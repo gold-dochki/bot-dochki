@@ -2,7 +2,7 @@ import os, asyncio, yfinance as yf, pandas as pd
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-TOKEN = "ВСТАВЬ_НОВЫЙ_ТОКЕН"
+TOKEN = "9240587538:AAFTWV23fU2w7R5XCwa5nGiNZFn3GrDoGCA"
 TICKER = "GC=F"
 
 def get_df(interval, period):
