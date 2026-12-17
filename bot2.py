@@ -114,14 +114,14 @@ async def auto(context: ContextTypes.DEFAULT_TYPE):
     if text and "СИГНАЛ" in text:
         await context.bot.send_message(chat_id=context.job.chat_id, text=text)
 
-async def main():
+ def main():
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("check", cmd_check))
     # авто - сюда надо вписать chat_id, после первого /start посмотри в логах
     # app.job_queue.run_repeating(auto, interval=60, first=10)
-    asyncio.set_event_loop(asyncio.new_event_loop())
-    await app.run_polling()
+    
+     app.run_polling()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    (main())
