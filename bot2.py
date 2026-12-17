@@ -186,7 +186,7 @@ def check_cmd(m):
     bot.reply_to(m, "Проверяю по правилам дочки...")
     do_check(m.chat.id)
 
-# Автосигнал каждые 5 минут
+# Автосигнал каждые 1 минут
 last_sent = {}
 def auto_loop():
     while True:
@@ -196,12 +196,12 @@ def auto_loop():
                     sig, _ = check_htf(htf, ltf)
                     if sig:
                         key = (htf, sig["dir"], round(sig["price"]))
-                        if last_sent.get(key, 0) < time.time() - 3600:
+                        if last_sent.get(key, 0) < time.time() - 600:
                             bot.send_message(CHAT_ID, "🤖 АВТОСИГНАЛ\n" + format_signal(sig))
                             last_sent[key] = time.time()
         except Exception as e:
             print("auto error", e)
-        time.sleep(300)
+        time.sleep(60)
 
 threading.Thread(target=auto_loop, daemon=True).start()
 print("BOT_FVL STARTED")
