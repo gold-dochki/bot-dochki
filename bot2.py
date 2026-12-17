@@ -19,9 +19,16 @@ def run_flask():
 threading.Thread(target=run_flask, daemon=True).start()
 
 # ---------- Данные ----------
-def get_df(tf, period="5d"):
-    interval = {"1h":"60m","4h":"240m","5m":"5m","15m":"15m"}[tf]
-    df = yf.download("GC=F", period=period, interval=interval, progress=False, auto_adjust=False)
+def get_df(tf, period="10d"):
+    interval = {"5m":"5m","15m":"15m","1h":"1h","4h":"4h"}[tf]
+    if tf == "4h":
+        df = None
+        for per in ["5d", "1mo", "60d"]:
+            df = yf.download("GC=F", period=per, interval=interval, progress=False, auto_adjust=False)
+            if df is not None and len(df) >= 20:
+                break
+    else:
+        df = yf.download("GC=F", period=period, interval=interval, progress=False, auto_adjust=False)
     if df is None or df.empty:
         return None
     if isinstance(df.columns, pd.MultiIndex):
