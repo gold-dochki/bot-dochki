@@ -114,7 +114,7 @@ async def auto(context: ContextTypes.DEFAULT_TYPE):
     if text and "СИГНАЛ" in text:
         await context.bot.send_message(chat_id=context.job.chat_id, text=text)
 
- def main():
+def main():
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("check", cmd_check))
